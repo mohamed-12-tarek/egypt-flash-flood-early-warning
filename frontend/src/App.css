@@ -1093,3 +1093,59 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- analytics tabs ---------- */
+
+.analysis-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  scrollbar-width: thin;
+}
+
+.analysis-tab {
+  flex: 0 0 auto;
+  padding: 10px 18px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.analysis-tab:hover {
+  color: var(--text);
+}
+
+.analysis-tab[aria-selected="true"] {
+  color: var(--surface);
+  background: var(--primary);
+}
+
+.analysis-tab:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.tab-panel {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.tab-panel[hidden] {
+  display: none;
+}
+
+@media (max-width: 650px) {
+  .analysis-tab {
+    padding: 9px 14px;
+  }
+}

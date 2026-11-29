@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import AlertBanner from "./components/AlertBanner.jsx";
 import ChatbotPanel from "./components/ChatbotPanel.jsx";
 import AnalysisPanel from "./components/AnalysisPanel.jsx";
@@ -77,9 +77,43 @@ const REGIONS = [
   { id: "Sohag", ar: "سوهاج", en: "Sohag" },
 ];
 
+const LANGUAGE_KEY = "flood-shield:language";
+const THEME_KEY = "flood-shield:theme";
+
+// localStorage can throw (private mode, blocked storage), so every access is
+// guarded and the app falls back to its defaults.
+function readPreference(key, allowed, fallback) {
+  try {
+    const value = window.localStorage.getItem(key);
+    return allowed.includes(value) ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePreference(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable: the preference just won't persist.
+  }
+}
+
 export default function App() {
-  const [language, setLanguage] = useState("ar");
-  const [theme, setTheme] = useState("light");
+  const [language, setLanguage] = useState(() =>
+    readPreference(LANGUAGE_KEY, ["ar", "en"], "ar")
+  );
+  const [theme, setTheme] = useState(() =>
+    readPreference(THEME_KEY, ["light", "dark"], "light")
+  );
+
+  // Remember the choices across page reloads.
+  useEffect(() => {
+    writePreference(LANGUAGE_KEY, language);
+  }, [language]);
+  useEffect(() => {
+    writePreference(THEME_KEY, theme);
+  }, [theme]);
   const [screen, setScreen] = useState("dashboard");
   const [city, setCity] = useState("Hurghada");
 
@@ -169,8 +203,12 @@ export default function App() {
 
         {screen === "dashboard" ? (
           <main className="dashboard-view">
-            <AlertBanner city={city} lang={language} regions={REGIONS} />
-            <AnalysisPanel city={city} lang={language} regions={REGIONS} />
+            <AnalysisPanel
+              city={city}
+              lang={language}
+              regions={REGIONS}
+              hero={<AlertBanner city={city} lang={language} regions={REGIONS} />}
+            />
           </main>
         ) : (
           <ChatbotPanel lang={language} />

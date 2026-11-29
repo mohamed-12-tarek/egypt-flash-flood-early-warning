@@ -40,6 +40,12 @@ const labels = {
     noMetric: "لا توجد قيم رقمية في بيانات السجل.",
     noData: "لا توجد بيانات حالية متاحة.",
     noHistory: "لا توجد قراءات خلال آخر 24 ساعة لهذه المنطقة.",
+    tabsAria: "أقسام التحليلات",
+    tabOverview: "نظرة عامة",
+    tabTrends: "الاتجاهات",
+    tabForecasts: "التوقعات",
+    tabCities: "مقارنة المدن",
+    tabEnvironment: "العوامل البيئية",
   },
   en: {
     eyebrow: "Analytics",
@@ -71,6 +77,12 @@ const labels = {
     noMetric: "The history data has no numeric values.",
     noData: "No current data available.",
     noHistory: "No readings in the last 24 hours for this region.",
+    tabsAria: "Analytics sections",
+    tabOverview: "Overview",
+    tabTrends: "Trends",
+    tabForecasts: "Forecasts",
+    tabCities: "City comparison",
+    tabEnvironment: "Environmental factors",
   },
 };
 
@@ -1048,7 +1060,7 @@ function ScatterChart({ points, xLabel, yLabel, lang, ariaLabel }) {
         <text className="chart-axis-title" x={(pad.left + W - pad.right) / 2} y={H - 6} textAnchor="middle">
           {xLabel}
         </text>
-        <text className="chart-axis-title" x={12} y={pad.top + 4} textAnchor="start">
+        <text className="chart-axis-title" x={12} y={pad.top - 8} textAnchor="start">
           {yLabel}
         </text>
 
@@ -1076,9 +1088,27 @@ function stemLabel(stem, text, chartText) {
   return humanize(stem || "value");
 }
 
+/* ----- tabs ----- */
+
+// Every panel stays mounted (just hidden), so switching tabs never refetches or
+// resets chart state.
+function TabPanel({ id, active, children }) {
+  return (
+    <div
+      role="tabpanel"
+      id={`panel-${id}`}
+      aria-labelledby={`tab-${id}`}
+      hidden={!active}
+      className="tab-panel"
+    >
+      {children}
+    </div>
+  );
+}
+
 /* ----- the charts section ----- */
 
-function ChartsSection({ lang, city, regions, reloadKey, text }) {
+function ChartsSection({ lang, city, regions, reloadKey, text, tab, trendsLead }) {
   const chartText = chartLabels[lang] ?? chartLabels.ar;
 
   const overview = useResource(CHART_PATHS.overview, reloadKey);
@@ -1238,36 +1268,147 @@ function ChartsSection({ lang, city, regions, reloadKey, text }) {
 
   return (
     <>
-      <div className="analysis-header charts-heading">
-        <p className="eyebrow">{chartText.sectionTitle}</p>
-      </div>
-
-      <div className="chart-grid-2">
+      <TabPanel id="trends" active={tab === "trends"}>
+        {trendsLead}
         <ChartCard
-          title={chartText.cityRisk}
-          note={chartText.cityRiskNote}
-          state={overview}
+          title={`${chartText.weekly} · ${region ? region[lang] : city}`}
+          note={chartText.weeklyNote}
+          state={weekly}
           text={text}
-          isEmpty={overviewEmpty(riskRows)}
+          isEmpty={weeklyPoints.length === 0 || weeklyOptions.length === 0}
+          emptyText={chartText.noCityRows}
+          controls={
+            <MetricSwitch options={weeklyOptions} value={activeWeekly} onChange={setWeeklyMetric} label={chartText.metric} />
+          }
         >
-          <HBarChart rows={riskRows} lang={lang} ariaLabel={chartText.cityRisk} />
-          <ToneLegend text={text} />
+          <SeriesChart
+            categories={weeklyCategories}
+            series={weeklySeries}
+            lang={lang}
+            ariaLabel={chartText.weekly}
+            fixedMax={activeWeekly === "risk" ? 100 : undefined}
+          />
+          <ChartLegend items={weeklySeries.map((item) => ({ cls: `${item.cls}-key`, label: item.label }))} />
         </ChartCard>
 
         <ChartCard
-          title={chartText.distribution}
-          note={chartText.distributionNote}
-          state={overview}
+          title={chartText.hourly}
+          note={chartText.hourlyNote}
+          state={hourly}
           text={text}
-          isEmpty={overviewData !== null && overviewData.distribution === null}
+          isEmpty={hourlyRows.length === 0 || hourlyOptions.length === 0}
+          controls={
+            <MetricSwitch options={hourlyOptions} value={activeHourly} onChange={setHourlyMetric} label={chartText.metric} />
+          }
         >
-          {overviewData?.distribution && (
-            <StackedBar counts={overviewData.distribution} text={text} chartText={chartText} lang={lang} />
+          <SeriesChart
+            categories={hourlyCategories}
+            series={[
+              {
+                key: activeHourly,
+                label: activeHourly === "rain" ? chartText.avgHourlyRain : chartText.avgHourlyRisk,
+                cls: "series-1",
+                values: hourlyRows.map((row) => (activeHourly === "rain" ? row.rain : row.risk)),
+              },
+            ]}
+            lang={lang}
+            ariaLabel={chartText.hourly}
+            fixedMax={activeHourly === "risk" ? 100 : undefined}
+          />
+        </ChartCard>
+      </TabPanel>
+
+      <TabPanel id="forecasts" active={tab === "forecasts"}>
+        <ChartCard
+          title={chartText.predictions}
+          note={chartText.predictionsNote}
+          state={predictions}
+          text={text}
+          isEmpty={predData !== null && predData.points.length === 0}
+          emptyText={chartText.noCityRows}
+          controls={
+            <MetricSwitch options={predOptions} value={activePred?.stem} onChange={setPredMetric} label={chartText.metric} />
+          }
+        >
+          {predData && !activePred ? (
+            <div className="analysis-note">
+              <p>{chartText.unknownFields}</p>
+              <p dir="ltr">
+                <code>{predData.keys.join(", ")}</code>
+              </p>
+            </div>
+          ) : activePred && predData.mode === "time" ? (
+            <SeriesChart
+              categories={predData.points.map((point) => ({ label: predLabelOf(point) }))}
+              series={[
+                {
+                  key: "predicted",
+                  label: chartText.predicted,
+                  cls: "series-1",
+                  dashed: true,
+                  values: predData.points.map((point) => point.values[activePred.predicted]),
+                },
+                {
+                  key: "actual",
+                  label: chartText.actual,
+                  cls: "series-2",
+                  values: predData.points.map((point) => point.values[activePred.actual]),
+                },
+              ]}
+              lang={lang}
+              ariaLabel={chartText.predictions}
+            />
+          ) : activePred ? (
+            <HBarChart
+              rows={predData.points.map((point) => ({
+                id: String(point.index),
+                label: predLabelOf(point),
+                bars: [
+                  { value: point.values[activePred.predicted], cls: "series-fill-1", title: chartText.predicted },
+                  { value: point.values[activePred.actual], cls: "series-fill-2", title: chartText.actual },
+                ],
+              }))}
+              lang={lang}
+              ariaLabel={chartText.predictions}
+            />
+          ) : null}
+          {activePred && (
+            <ChartLegend
+              items={[
+                { cls: predData.mode === "time" ? "series-1-key" : "series-fill-1", label: chartText.predicted },
+                { cls: predData.mode === "time" ? "series-2-key" : "series-fill-2", label: chartText.actual },
+              ]}
+            />
           )}
         </ChartCard>
-      </div>
+      </TabPanel>
 
-      <div className="chart-grid-2">
+      <TabPanel id="cities" active={tab === "cities"}>
+        <div className="chart-grid-2">
+          <ChartCard
+            title={chartText.cityRisk}
+            note={chartText.cityRiskNote}
+            state={overview}
+            text={text}
+            isEmpty={overviewEmpty(riskRows)}
+          >
+            <HBarChart rows={riskRows} lang={lang} ariaLabel={chartText.cityRisk} />
+            <ToneLegend text={text} />
+          </ChartCard>
+
+          <ChartCard
+            title={chartText.distribution}
+            note={chartText.distributionNote}
+            state={overview}
+            text={text}
+            isEmpty={overviewData !== null && overviewData.distribution === null}
+          >
+            {overviewData?.distribution && (
+              <StackedBar counts={overviewData.distribution} text={text} chartText={chartText} lang={lang} />
+            )}
+          </ChartCard>
+        </div>
+
         <ChartCard
           title={chartText.rainCompare}
           state={overview}
@@ -1282,170 +1423,66 @@ function ChartsSection({ lang, city, regions, reloadKey, text }) {
             ]}
           />
         </ChartCard>
+      </TabPanel>
 
-        <ChartCard
-          title={chartText.terrain}
-          note={chartText.terrainNote}
-          state={overview}
-          text={text}
-          isEmpty={overviewEmpty(terrainPoints)}
-          controls={
-            <MetricSwitch
-              options={terrainOptions}
-              value={activeTerrain}
-              onChange={setTerrainAxis}
-              label={chartText.metric}
+      <TabPanel id="environment" active={tab === "environment"}>
+        <div className="chart-grid-2">
+          <ChartCard
+            title={chartText.terrain}
+            note={chartText.terrainNote}
+            state={overview}
+            text={text}
+            isEmpty={overviewEmpty(terrainPoints)}
+            controls={
+              <MetricSwitch
+                options={terrainOptions}
+                value={activeTerrain}
+                onChange={setTerrainAxis}
+                label={chartText.metric}
+              />
+            }
+          >
+            <ScatterChart
+              points={terrainPoints}
+              xLabel={chartText[activeTerrain] ?? ""}
+              yLabel={text.score}
+              lang={lang}
+              ariaLabel={chartText.terrain}
             />
-          }
-        >
-          <ScatterChart
-            points={terrainPoints}
-            xLabel={chartText[activeTerrain] ?? ""}
-            yLabel={text.score}
-            lang={lang}
-            ariaLabel={chartText.terrain}
-          />
-          <ToneLegend text={text} />
-        </ChartCard>
-      </div>
+            <ToneLegend text={text} />
+          </ChartCard>
 
-      <ChartCard
-        title={`${chartText.weekly} · ${region ? region[lang] : city}`}
-        note={chartText.weeklyNote}
-        state={weekly}
-        text={text}
-        isEmpty={weeklyPoints.length === 0 || weeklyOptions.length === 0}
-        emptyText={chartText.noCityRows}
-        controls={
-          <MetricSwitch options={weeklyOptions} value={activeWeekly} onChange={setWeeklyMetric} label={chartText.metric} />
-        }
-      >
-        <SeriesChart
-          categories={weeklyCategories}
-          series={weeklySeries}
-          lang={lang}
-          ariaLabel={chartText.weekly}
-          fixedMax={activeWeekly === "risk" ? 100 : undefined}
-        />
-        <ChartLegend items={weeklySeries.map((item) => ({ cls: `${item.cls}-key`, label: item.label }))} />
-      </ChartCard>
-
-      <ChartCard
-        title={chartText.hourly}
-        note={chartText.hourlyNote}
-        state={hourly}
-        text={text}
-        isEmpty={hourlyRows.length === 0 || hourlyOptions.length === 0}
-        controls={
-          <MetricSwitch options={hourlyOptions} value={activeHourly} onChange={setHourlyMetric} label={chartText.metric} />
-        }
-      >
-        <SeriesChart
-          categories={hourlyCategories}
-          series={[
-            {
-              key: activeHourly,
-              label: activeHourly === "rain" ? chartText.avgHourlyRain : chartText.avgHourlyRisk,
-              cls: "series-1",
-              values: hourlyRows.map((row) => (activeHourly === "rain" ? row.rain : row.risk)),
-            },
-          ]}
-          lang={lang}
-          ariaLabel={chartText.hourly}
-          fixedMax={activeHourly === "risk" ? 100 : undefined}
-        />
-      </ChartCard>
-
-      <ChartCard
-        title={chartText.predictions}
-        note={chartText.predictionsNote}
-        state={predictions}
-        text={text}
-        isEmpty={predData !== null && predData.points.length === 0}
-        emptyText={chartText.noCityRows}
-        controls={
-          <MetricSwitch options={predOptions} value={activePred?.stem} onChange={setPredMetric} label={chartText.metric} />
-        }
-      >
-        {predData && !activePred ? (
-          <div className="analysis-note">
-            <p>{chartText.unknownFields}</p>
-            <p dir="ltr">
-              <code>{predData.keys.join(", ")}</code>
-            </p>
-          </div>
-        ) : activePred && predData.mode === "time" ? (
-          <SeriesChart
-            categories={predData.points.map((point) => ({ label: predLabelOf(point) }))}
-            series={[
-              {
-                key: "predicted",
-                label: chartText.predicted,
-                cls: "series-1",
-                dashed: true,
-                values: predData.points.map((point) => point.values[activePred.predicted]),
-              },
-              {
-                key: "actual",
-                label: chartText.actual,
-                cls: "series-2",
-                values: predData.points.map((point) => point.values[activePred.actual]),
-              },
-            ]}
-            lang={lang}
-            ariaLabel={chartText.predictions}
-          />
-        ) : activePred ? (
-          <HBarChart
-            rows={predData.points.map((point) => ({
-              id: String(point.index),
-              label: predLabelOf(point),
-              bars: [
-                { value: point.values[activePred.predicted], cls: "series-fill-1", title: chartText.predicted },
-                { value: point.values[activePred.actual], cls: "series-fill-2", title: chartText.actual },
-              ],
-            }))}
-            lang={lang}
-            ariaLabel={chartText.predictions}
-          />
-        ) : null}
-        {activePred && (
-          <ChartLegend
-            items={[
-              { cls: predData.mode === "time" ? "series-1-key" : "series-fill-1", label: chartText.predicted },
-              { cls: predData.mode === "time" ? "series-2-key" : "series-fill-2", label: chartText.actual },
-            ]}
-          />
-        )}
-      </ChartCard>
-
-      <ChartCard
-        title={chartText.soil}
-        note={chartText.soilNote}
-        state={soil}
-        text={text}
-        isEmpty={soilPoints.length === 0}
-      >
-        <ScatterChart
-          points={soilScatter}
-          xLabel={chartText.soilMoisture}
-          yLabel={text.score}
-          lang={lang}
-          ariaLabel={chartText.soil}
-        />
-        <ToneLegend text={text} />
-      </ChartCard>
+          <ChartCard
+            title={chartText.soil}
+            note={chartText.soilNote}
+            state={soil}
+            text={text}
+            isEmpty={soilPoints.length === 0}
+          >
+            <ScatterChart
+              points={soilScatter}
+              xLabel={chartText.soilMoisture}
+              yLabel={text.score}
+              lang={lang}
+              ariaLabel={chartText.soil}
+            />
+            <ToneLegend text={text} />
+          </ChartCard>
+        </div>
+      </TabPanel>
     </>
   );
 }
 
+/* ---------- main component ---------- */
 
-export default function AnalysisPanel({ lang, city, regions = [] }) {
+export default function AnalysisPanel({ lang, city, regions = [], hero = null }) {
   const text = labels[lang] ?? labels.ar;
   const dir = lang === "ar" ? "rtl" : "ltr";
 
   const [reloadKey, setReloadKey] = useState(0);
   const [metric, setMetric] = useState("score");
+  const [tab, setTab] = useState("overview");
 
   // Status and KPIs are city-independent: fetched once (then cached), never on
   // city change. History is keyed by the encoded city, so it only refetches
@@ -1529,6 +1566,67 @@ export default function AnalysisPanel({ lang, city, regions = [] }) {
     return numeric !== null ? formatNumber(numeric, lang) : String(row.value);
   };
 
+  const tabs = [
+    { id: "overview", label: text.tabOverview },
+    { id: "trends", label: text.tabTrends },
+    { id: "forecasts", label: text.tabForecasts },
+    { id: "cities", label: text.tabCities },
+    { id: "environment", label: text.tabEnvironment },
+  ];
+
+  // Arrow keys move between tabs; the direction follows the page (RTL/LTR).
+  const handleTabKeyDown = (event) => {
+    const index = tabs.findIndex((item) => item.id === tab);
+    const forward = dir === "rtl" ? "ArrowLeft" : "ArrowRight";
+    const backward = dir === "rtl" ? "ArrowRight" : "ArrowLeft";
+    let next = null;
+    if (event.key === forward) next = (index + 1) % tabs.length;
+    else if (event.key === backward) next = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabs.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    setTab(tabs[next].id);
+    document.getElementById(`tab-${tabs[next].id}`)?.focus();
+  };
+
+  const historyCard = (
+    <div className="card">
+      <div className="chart-heading">
+        <h2>
+          {text.historyTitle} · {regionLabel(city)}
+        </h2>
+        {availableMetrics.length > 1 && (
+          <div className="metric-switch" role="group" aria-label={text.metricLabel}>
+            {availableMetrics.map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={key === activeMetric ? "active" : ""}
+                onClick={() => setMetric(key)}
+              >
+                {metricName[key]}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <StateMessage
+        state={history}
+        text={text}
+        isEmpty={points.length === 0}
+        emptyText={text.noHistory}
+        notFoundIsEmpty
+      >
+        {activeMetric ? (
+          <LineChart points={points} metric={activeMetric} lang={lang} text={text} />
+        ) : (
+          <p className="analysis-note">{text.noMetric}</p>
+        )}
+      </StateMessage>
+    </div>
+  );
+
   return (
     <section className="analysis-panel" dir={dir}>
       <div className="analysis-header">
@@ -1542,76 +1640,63 @@ export default function AnalysisPanel({ lang, city, regions = [] }) {
         </button>
       </div>
 
-      <div className="card">
-        <h2>{text.kpiTitle}</h2>
-        <StateMessage state={kpis} text={text} isEmpty={kpiRows.length === 0}>
-          <div className="kpi-grid">
-            {kpiRows.map((row) => (
-              <article className="kpi-card" key={row.id}>
-                <span className="kpi-label">{kpiLabel(row)}</span>
-                <strong className="kpi-value">
-                  {kpiValue(row)}
-                  {(row.unit || kpiUnit(row)) && (
-                    <small> {row.unit || kpiUnit(row)}</small>
-                  )}
-                </strong>
-              </article>
-            ))}
-          </div>
-        </StateMessage>
+      <div className="analysis-tabs" role="tablist" aria-label={text.tabsAria} onKeyDown={handleTabKeyDown}>
+        {tabs.map((item) => (
+          <button
+            key={item.id}
+            id={`tab-${item.id}`}
+            type="button"
+            role="tab"
+            className="analysis-tab"
+            aria-selected={item.id === tab}
+            aria-controls={`panel-${item.id}`}
+            tabIndex={item.id === tab ? 0 : -1}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
 
-      <div className="card selected-city-card">
-        <h2>
-          {text.statusTitle} · {regionLabel(city)}
-        </h2>
-        <StateMessage state={status} text={text}>
-          <dl className="city-metrics">
-            {cityMetrics.map((metricRow) => (
-              <div className="city-metric" key={metricRow.key}>
-                <dt>{metricRow.label}</dt>
-                <dd className={metricRow.empty ? "is-empty" : ""}>{metricRow.value}</dd>
-              </div>
-            ))}
-          </dl>
-          {!selectedRecord && <p className="analysis-note">{text.noData}</p>}
-        </StateMessage>
-      </div>
+      <TabPanel id="overview" active={tab === "overview"}>
+        {hero}
 
-      <div className="card">
-        <div className="chart-heading">
-          <h2>
-            {text.historyTitle} · {regionLabel(city)}
-          </h2>
-          {availableMetrics.length > 1 && (
-            <div className="metric-switch" role="group" aria-label={text.metricLabel}>
-              {availableMetrics.map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={key === activeMetric ? "active" : ""}
-                  onClick={() => setMetric(key)}
-                >
-                  {metricName[key]}
-                </button>
+        <div className="card">
+          <h2>{text.kpiTitle}</h2>
+          <StateMessage state={kpis} text={text} isEmpty={kpiRows.length === 0}>
+            <div className="kpi-grid">
+              {kpiRows.map((row) => (
+                <article className="kpi-card" key={row.id}>
+                  <span className="kpi-label">{kpiLabel(row)}</span>
+                  <strong className="kpi-value">
+                    {kpiValue(row)}
+                    {(row.unit || kpiUnit(row)) && (
+                      <small> {row.unit || kpiUnit(row)}</small>
+                    )}
+                  </strong>
+                </article>
               ))}
             </div>
-          )}
+          </StateMessage>
         </div>
-        <StateMessage
-          state={history}
-          text={text}
-          isEmpty={points.length === 0}
-          emptyText={text.noHistory}
-          notFoundIsEmpty
-        >
-          {activeMetric ? (
-            <LineChart points={points} metric={activeMetric} lang={lang} text={text} />
-          ) : (
-            <p className="analysis-note">{text.noMetric}</p>
-          )}
-        </StateMessage>
-      </div>
+
+        <div className="card selected-city-card">
+          <h2>
+            {text.statusTitle} · {regionLabel(city)}
+          </h2>
+          <StateMessage state={status} text={text}>
+            <dl className="city-metrics">
+              {cityMetrics.map((metricRow) => (
+                <div className="city-metric" key={metricRow.key}>
+                  <dt>{metricRow.label}</dt>
+                  <dd className={metricRow.empty ? "is-empty" : ""}>{metricRow.value}</dd>
+                </div>
+              ))}
+            </dl>
+            {!selectedRecord && <p className="analysis-note">{text.noData}</p>}
+          </StateMessage>
+        </div>
+      </TabPanel>
 
       <ChartsSection
         lang={lang}
@@ -1619,6 +1704,8 @@ export default function AnalysisPanel({ lang, city, regions = [] }) {
         regions={regions}
         reloadKey={reloadKey}
         text={text}
+        tab={tab}
+        trendsLead={historyCard}
       />
     </section>
   );
