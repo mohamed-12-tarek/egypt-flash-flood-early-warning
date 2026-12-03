@@ -33,27 +33,47 @@ CONTEXT_HOURS = 71
 SILVER_FEATURE_COLUMNS_FOR_CONTEXT = [*SILVER_BASE_COLUMNS, "elevation", "slope_degree"]
 
 def _read_new_live_rows(spark):
-    """Read live Bronze rows whose city and event time are not in Silver yet."""
+    """Read live Bronze rows whose (city, event_time) is not in Silver yet.
+
+    Deduplication happens inside ``clean_bronze_weather`` (latest ``ingested_at``
+    and ``id`` wins), so we must not drop duplicates arbitrarily beforehand.
+    """
     live_rows = (
         read_sql_table(spark, "bronze.live_weather")
-        .filter("source = 'live'")
-        .withColumn("event_time", F.to_timestamp("event_time"))
-        .dropDuplicates(["city", "event_time"])
-    )
-
-    silver_keys = (
-        read_sql_table(spark, "silver.fact_weather_features")
-        .select(
-            "city",
-            F.to_timestamp("event_time").alias("event_time"),
+        .filter("LOWER(LTRIM(RTRIM(source))) = 'live'")
+        .withColumn("_city_clean", F.trim(F.col("city")))
+        .withColumn(
+            "_event_time_ts",
+            F.to_timestamp(F.col("event_time"), "yyyy-MM-dd'T'HH:mm"),
         )
-        .dropDuplicates(["city", "event_time"])
     )
 
-    return live_rows.join(
-        silver_keys,
-        on=["city", "event_time"],
-        how="left_anti",
+    bounds = live_rows.agg(F.min("_event_time_ts")).first()
+    min_live_ts = bounds[0] if bounds else None
+    if min_live_ts is None:
+        return live_rows.drop("_city_clean", "_event_time_ts").limit(0)
+
+    cutoff_text = min_live_ts.strftime("%Y-%m-%d %H:%M:%S")
+    silver_keys = (
+        read_sql_query(
+            spark,
+            "SELECT city, event_time FROM silver.fact_weather_features "
+            f"WHERE event_time >= '{cutoff_text}'",
+        )
+        .select(
+            F.trim(F.col("city")).alias("_city_clean"),
+            F.to_timestamp("event_time").alias("_event_time_ts"),
+        )
+        .dropDuplicates(["_city_clean", "_event_time_ts"])
+    )
+
+    return (
+        live_rows.join(
+            silver_keys,
+            on=["_city_clean", "_event_time_ts"],
+            how="left_anti",
+        )
+        .drop("_city_clean", "_event_time_ts")
     )
 
 

@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from spark.jdbc_io import ( 
     create_spark_session,
+    read_sql_query,
     read_sql_table,
     write_sql_table,
 )
@@ -384,7 +385,7 @@ def _add_risk_level(
 
 def _read_existing_gold_keys(spark: object) -> DataFrame:
     """Read existing keys to avoid appending duplicate city-hour records."""
-    gold = read_sql_table(spark, TARGET_TABLE)
+    gold = read_sql_query(spark, f"SELECT city, event_time FROM {TARGET_TABLE}")
 
     missing_columns = sorted(
         {"city", "event_time"} - set(gold.columns)
