@@ -1,6 +1,7 @@
 import os
 from datetime import datetime, timedelta
 import pendulum
+from airflow.datasets import Dataset
 from airflow.decorators import dag, task
 
 PROJECT_DIR = os.environ.get(
@@ -14,6 +15,7 @@ PYTHON = os.environ.get(
 )
 
 ML_DIR = f"{PROJECT_DIR}/ml"
+GOLD_RISK_DATASET = Dataset("sqlserver://FloodProjectDB/gold/fact_hourly_risk")
 
 default_args = {
     "owner": "mohamed_tarek",
@@ -24,11 +26,12 @@ default_args = {
 
 @dag(
     dag_id="ml_inference",
-    description="Run ML inference and save predictions",
-    schedule="0 * * * *",
+    description="Run ML inference after hourly_ingestion updates Silver & Gold",
+    schedule=[GOLD_RISK_DATASET],
     start_date=pendulum.datetime(2026, 1, 1, tz="Africa/Cairo"),
     catchup=False,
     max_active_runs=1,
+    is_paused_upon_creation=False,
     default_args=default_args,
     tags=["machine-learning", "inference"],
 )
@@ -51,6 +54,7 @@ def ml_inference():
     start_date=pendulum.datetime(2026, 1, 1, tz="Africa/Cairo"),
     catchup=False,
     max_active_runs=1,
+    is_paused_upon_creation=False,
     default_args=default_args,
     tags=["machine-learning", "retraining"],
 )

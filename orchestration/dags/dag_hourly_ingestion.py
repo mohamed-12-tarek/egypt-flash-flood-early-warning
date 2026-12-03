@@ -2,10 +2,12 @@ import os
 from datetime import datetime, timedelta
 
 import pendulum
+from airflow.datasets import Dataset
 from airflow.decorators import dag, task
 
 PROJECT_DIR = os.environ.get("PROJECT_DIR", "/opt/airflow/project")
 PYTHON = "/opt/uv-venv/env/bin/python"
+GOLD_RISK_DATASET = Dataset("sqlserver://FloodProjectDB/gold/fact_hourly_risk")
 
 default_args = {
     "owner": "mohamed_tarek",
@@ -43,7 +45,10 @@ def hourly_ingestion():
     def live_incremental_job() -> str:
         return f"cd {PROJECT_DIR} && {PYTHON} spark/live_incremental_job.py"
 
-    @task.bash(execution_timeout=timedelta(minutes=40))
+    @task.bash(
+        execution_timeout=timedelta(minutes=40),
+        outlets=[GOLD_RISK_DATASET],
+    )
     def silver_to_gold_load() -> str:
         return f"cd {PROJECT_DIR} && {PYTHON} spark/silver_to_gold_load.py"
 
