@@ -1,0 +1,78 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: Flood Data Quality & Freshness
+    folder: Flood Shield
+    interval: 5m
+    rules:
+      - uid: flood-stale-data-alert
+        title: Stale Live Data (> 2 hours)
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: flood-sqlserver
+            model:
+              rawSql: |
+                SELECT DATEDIFF(MINUTE, MAX(event_time), GETUTCDATE()) AS minutes_since_last_update
+                FROM gold.fact_hourly_risk;
+              format: table
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 120
+        noDataState: Alerting
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: No new Gold flood risk data ingested for over 2 hours.
+        labels:
+          severity: critical
+
+      - uid: flood-high-null-rate-alert
+        title: High Null Rate in Weather Features (> 5%)
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 86400
+              to: 0
+            datasourceUid: flood-sqlserver
+            model:
+              rawSql: |
+                SELECT
+                  CAST(
+                    100.0 * SUM(CASE WHEN precipitation IS NULL OR soil_moisture_0_to_7cm IS NULL THEN 1 ELSE 0 END)
+                    / NULLIF(COUNT(*), 0)
+                  AS FLOAT) AS null_rate_pct
+                FROM silver.fact_weather_features
+                WHERE event_time >= DATEADD(DAY, -1, GETUTCDATE());
+              format: table
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 5
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: Null rate in rainfall_mm or soil_moisture exceeded 5% in the last 24 hours.
+        labels:
+          severity: warning
