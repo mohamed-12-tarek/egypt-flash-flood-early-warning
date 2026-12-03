@@ -714,7 +714,13 @@ function LineChart({ points, metric, lang, text }) {
   const usable = points.filter((p) => p[metric] !== null);
   const dataMax = Math.max(0, ...usable.map((p) => p[metric]));
   const yMax =
-    metric === "score" ? Math.max(100, dataMax) : dataMax > 0 ? dataMax * 1.15 : 1;
+    metric === "score"
+      ? dataMax <= 25
+        ? Math.max(15, Math.ceil((dataMax * 1.5) / 5) * 5)
+        : Math.max(100, dataMax)
+      : dataMax > 0
+      ? dataMax * 1.2
+      : 1;
 
   const count = points.length;
   const xAt = (i) =>
@@ -746,6 +752,13 @@ function LineChart({ points, metric, lang, text }) {
         aria-label={text.chartAria}
         className="line-chart"
       >
+        <defs>
+          <linearGradient id={`areaGrad-${metric}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--accent, #2dd4bf)" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="var(--accent, #2dd4bf)" stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+
         {yTicks.map((tick) => (
           <g key={tick}>
             <line
@@ -773,18 +786,38 @@ function LineChart({ points, metric, lang, text }) {
           </text>
         ))}
 
+        {usable.length > 1 && (
+          <path
+            d={`${path.trim()} L${xAt(usable[usable.length - 1].index).toFixed(1)} ${yAt(0).toFixed(1)} L${xAt(usable[0].index).toFixed(1)} ${yAt(0).toFixed(1)} Z`}
+            fill={`url(#areaGrad-${metric})`}
+          />
+        )}
+
         <path className="chart-line" d={path.trim()} />
 
         {points.map((p, i) =>
           p[metric] === null ? null : (
-            <circle key={i} className="chart-dot" cx={xAt(i)} cy={yAt(p[metric])} r="3.5">
-              <title>
-                {`${p.time ? formatTime(p.time, lang, DATE_TIME) : i + 1}: ${formatNumber(
-                  p[metric],
-                  lang
-                )}`}
-              </title>
-            </circle>
+            <g key={i}>
+              <circle className="chart-dot" cx={xAt(i)} cy={yAt(p[metric])} r="3.5">
+                <title>
+                  {`${p.time ? formatTime(p.time, lang, DATE_TIME) : i + 1}: ${formatNumber(
+                    p[metric],
+                    lang
+                  )}`}
+                </title>
+              </circle>
+              {count <= 12 && (
+                <text
+                  className="chart-label"
+                  x={xAt(i)}
+                  y={yAt(p[metric]) - 10}
+                  textAnchor="middle"
+                  style={{ fontSize: "10px", fontWeight: 600 }}
+                >
+                  {formatNumber(p[metric], lang)}
+                </text>
+              )}
+            </g>
           )
         )}
       </svg>

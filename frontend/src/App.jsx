@@ -172,6 +172,7 @@ export default function App() {
   }, [theme]);
   const [screen, setScreen] = useState("overview");
   const [city, setCity] = useState("Hurghada");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const text = labels[language];
   const isArabic = language === "ar";
@@ -186,16 +187,14 @@ export default function App() {
 
   return (
     <div
-      className={`app theme-${theme}`}
+      className={`app theme-${theme}${sidebarOpen ? "" : " sidebar-collapsed"}`}
       lang={language}
       dir={isArabic ? "rtl" : "ltr"}
     >
-      <aside className="sidebar">
+      <aside className="sidebar" aria-hidden={!sidebarOpen}>
         <div className="brand">
-          <span className="brand-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-            </svg>
+          <span className="brand-icon">
+            <img src="/logo.png" alt={text.brand} className="brand-logo" />
           </span>
           <div>
             <strong>{text.brand}</strong>
@@ -245,9 +244,23 @@ export default function App() {
 
       <div className="page">
         <header className="topbar">
-          <div>
-            <p className="eyebrow">{text.brand}</p>
-            <h1>{text.titleByScreen[screen] ?? text.titleByScreen.overview}</h1>
+          <div className="topbar-title-group">
+            <button
+              type="button"
+              className="sidebar-toggle"
+              onClick={() => setSidebarOpen((open) => !open)}
+              aria-label={sidebarOpen ? (isArabic ? "إخفاء القائمة الجانبية" : "Hide sidebar") : (isArabic ? "إظهار القائمة الجانبية" : "Show sidebar")}
+              title={sidebarOpen ? (isArabic ? "إخفاء القائمة" : "Hide sidebar") : (isArabic ? "إظهار القائمة" : "Show sidebar")}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M9 3v18" />
+              </svg>
+            </button>
+            <div>
+              <p className="eyebrow">{text.brand}</p>
+              <h1>{text.titleByScreen[screen] ?? text.titleByScreen.overview}</h1>
+            </div>
           </div>
 
           <div className="toolbar">
