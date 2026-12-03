@@ -1,0 +1,140 @@
+{
+  "uid": "flood-observability",
+  "title": "Flood Shield - Data Observability & Quality",
+  "tags": ["flood-shield", "observability", "data-quality"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Medallion Layer Row Counts (Bronze / Silver / Gold)",
+      "type": "stat",
+      "datasource": { "type": "mssql", "uid": "flood-sqlserver" },
+      "gridPos": { "h": 5, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT 'Bronze Live' AS layer, COUNT(*) AS rows FROM bronze.live_weather UNION ALL SELECT 'Bronze Historical', COUNT(*) FROM bronze.historical_weather UNION ALL SELECT 'Silver Features', COUNT(*) FROM silver.fact_weather_features UNION ALL SELECT 'Gold Risk', COUNT(*) FROM gold.fact_hourly_risk UNION ALL SELECT 'Gold Predictions', COUNT(*) FROM gold.predictions;"
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true },
+        "orientation": "auto",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Airflow DAG Runs (hourly_ingestion & historical_bootstrap)",
+      "type": "table",
+      "datasource": { "type": "postgres", "uid": "airflow-postgres" },
+      "gridPos": { "h": 5, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT dag_id, run_id, state, start_date, end_date FROM dag_run WHERE dag_id IN ('hourly_ingestion', 'historical_bootstrap', 'ml_inference', 'ml_retraining') ORDER BY start_date DESC LIMIT 12;"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "City Data Freshness (15 Cities - Minutes Since Last Update)",
+      "type": "table",
+      "datasource": { "type": "mssql", "uid": "flood-sqlserver" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 5 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT l.city, MAX(r.event_time) AS last_event_time, DATEDIFF(MINUTE, MAX(r.event_time), GETUTCDATE()) AS age_minutes FROM gold.dim_location l LEFT JOIN gold.fact_hourly_risk r ON r.city = l.city GROUP BY l.city ORDER BY age_minutes DESC;"
+        }
+      ],
+      "fieldConfig": {
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "age_minutes" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-background" } },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    { "color": "green", "value": null },
+                    { "color": "yellow", "value": 90 },
+                    { "color": "red", "value": 150 }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "title": "Latest Hour Risk Level Distribution (All Cities)",
+      "type": "table",
+      "datasource": { "type": "mssql", "uid": "flood-sqlserver" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 5 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "WITH latest AS (SELECT city, MAX(event_time) AS max_ts FROM gold.fact_hourly_risk GROUP BY city) SELECT r.risk_level, COUNT(*) AS city_count, AVG(CAST(r.risk_score AS FLOAT)) AS avg_score FROM gold.fact_hourly_risk r INNER JOIN latest l ON r.city = l.city AND r.event_time = l.max_ts GROUP BY r.risk_level ORDER BY city_count DESC;"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Data Quality: Nulls, Duplicates & Anomalies (Last 7 Days)",
+      "type": "table",
+      "datasource": { "type": "mssql", "uid": "flood-sqlserver" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 14 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT COUNT(*) AS total_rows, SUM(CASE WHEN precipitation IS NULL THEN 1 ELSE 0 END) AS null_precipitation, SUM(CASE WHEN soil_moisture_0_to_7cm IS NULL THEN 1 ELSE 0 END) AS null_soil_moisture, SUM(CASE WHEN precipitation < 0 OR precipitation > 300 THEN 1 ELSE 0 END) AS anomaly_precipitation, SUM(CASE WHEN soil_moisture_0_to_7cm < 0 OR soil_moisture_0_to_7cm > 1 THEN 1 ELSE 0 END) AS anomaly_soil_moisture, COUNT(*) - COUNT(DISTINCT CONCAT(city, '|', CONVERT(VARCHAR(19), event_time, 120))) AS duplicate_keys FROM silver.fact_weather_features WHERE event_time >= DATEADD(DAY, -7, GETUTCDATE());"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "ML Predictions vs Actual Risk (Latest 24h)",
+      "type": "table",
+      "datasource": { "type": "mssql", "uid": "flood-sqlserver" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 14 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT TOP 20 p.city, p.predicted_for, p.predicted_risk_level, r.risk_level AS actual_risk_level, p.predicted_risk_score, r.risk_score AS actual_risk_score FROM gold.predictions p INNER JOIN gold.fact_hourly_risk r ON r.city = p.city AND r.event_time = p.predicted_for ORDER BY p.predicted_for DESC;"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Hourly Ingestion Volume Over Time (Silver)",
+      "type": "timeseries",
+      "datasource": { "type": "mssql", "uid": "flood-sqlserver" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 21 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawSql": "SELECT DATEADD(HOUR, DATEDIFF(HOUR, 0, event_time), 0) AS time, COUNT(*) AS rows_ingested FROM silver.fact_weather_features WHERE $__timeFilter(event_time) GROUP BY DATEADD(HOUR, DATEDIFF(HOUR, 0, event_time), 0) ORDER BY time;"
+        }
+      ]
+    }
+  ]
+}
