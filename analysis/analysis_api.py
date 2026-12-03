@@ -70,6 +70,33 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+from notifications.warn_me_service import router as warn_me_router
+
+app.include_router(warn_me_router, prefix="/analysis")
+
+import time as _time
+from fastapi import Response as _FastAPIResponse
+
+_RESPONSE_CACHE: dict[str, tuple[float, bytes, int]] = {}
+_CACHE_TTL_SECONDS = 180.0
+
+
+@app.middleware("http")
+async def cache_analysis_gets(request, call_next):
+    if request.method == "GET" and request.url.path.startswith("/analysis/") and not request.url.path.startswith("/analysis/warn-me"):
+        key = f"{request.url.path}?{request.url.query}"
+        cached = _RESPONSE_CACHE.get(key)
+        now = _time.monotonic()
+        if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
+            return _FastAPIResponse(content=cached[1], status_code=cached[2], media_type="application/json")
+        response = await call_next(request)
+        if response.status_code == 200:
+            body = b"".join([chunk async for chunk in response.body_iterator])
+            _RESPONSE_CACHE[key] = (now, body, response.status_code)
+            return _FastAPIResponse(content=body, status_code=response.status_code, media_type=response.media_type)
+        return response
+    return await call_next(request)
+
 
 @lru_cache(maxsize=1)
 def _engine():
