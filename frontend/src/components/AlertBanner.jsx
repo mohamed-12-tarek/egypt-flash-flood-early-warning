@@ -31,6 +31,13 @@ const messages = {
     retry: "إعادة المحاولة",
     serverError: "رد الخادم برمز",
     networkError: "تعذّر الوصول إلى الخدمة على المنفذ 8001.",
+    factorsLabel: "أهم العوامل",
+    factors: {
+      rain_now_mm: "مطر الساعة",
+      rain_24h_mm: "أمطار 24 ساعة",
+      rain_72h_mm: "أمطار 72 ساعة",
+      slope_degree: "انحدار التضاريس",
+    },
   },
   en: {
     alerts: "Alerts",
@@ -54,6 +61,13 @@ const messages = {
     retry: "Try again",
     serverError: "Server responded with status",
     networkError: "Could not reach the service on port 8001.",
+    factorsLabel: "Main drivers",
+    factors: {
+      rain_now_mm: "Current hour rain",
+      rain_24h_mm: "24h rainfall",
+      rain_72h_mm: "72h rainfall",
+      slope_degree: "Terrain slope",
+    },
   },
 };
 
@@ -311,6 +325,19 @@ export default function AlertBanner({ city, lang, regions = [] }) {
                 </li>
               )}
             </ul>
+          )}
+          {Array.isArray(data.main_factors) && data.main_factors.length > 0 && (
+            <div className="factor-chips" aria-label={text.factorsLabel}>
+              {data.main_factors.map((item) => (
+                <span className="factor-chip" key={item.factor}>
+                  {text.factors?.[item.factor] ?? item.factor}:{" "}
+                  <strong>
+                    {formatNumber(item.value, lang)}
+                    {item.factor === "slope_degree" ? "°" : ` ${text.mm}`}
+                  </strong>
+                </span>
+              ))}
+            </div>
           )}
           {data.stale && <p className="stale-note">{text.stale}</p>}
           <p className="disclaimer-note">{text.advisory}</p>
