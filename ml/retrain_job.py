@@ -266,8 +266,20 @@ def _passes_quality_gate(
 
         if incumbent is not None:
             old_f1 = _finite_metric(incumbent["metrics"], "macro_f1")
-
-            if old_f1 is None or macro_f1 < old_f1:
+            old_recall = _finite_metric(incumbent["metrics"], "macro_recall") or _finite_metric(
+                incumbent["metrics"], "balanced_accuracy"
+            )
+            new_recall = _finite_metric(metrics, "macro_recall") or _finite_metric(
+                metrics, "balanced_accuracy"
+            )
+            recall_improved = (
+                new_recall is not None
+                and (
+                    (old_recall is not None and new_recall > old_recall)
+                    or (old_recall is None and new_recall >= 0.75)
+                )
+            )
+            if old_f1 is None or (macro_f1 < old_f1 - (0.02 if recall_improved else 0.0)):
                 return False, "Candidate does not maintain incumbent macro-F1."
 
     return True, "Quality checks passed."

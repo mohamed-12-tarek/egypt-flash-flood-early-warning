@@ -56,10 +56,13 @@ from sklearn.impute import SimpleImputer
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
+    classification_report,
+    confusion_matrix,
     f1_score,
     mean_absolute_error,
     mean_squared_error,
     r2_score,
+    recall_score,
 )
 from sklearn.preprocessing import LabelEncoder, OneHotEncoder
 from sklearn.pipeline import Pipeline
@@ -173,7 +176,7 @@ def load_training_data() -> pd.DataFrame:
     features_sql = f"""
         SELECT city, event_time, source, {numeric_sql_columns}
         FROM {FEATURES_TABLE}
-        WHERE LOWER(LTRIM(RTRIM(source))) = 'historical'
+        WHERE LOWER(LTRIM(RTRIM(source))) IN ('historical', 'live')
         ORDER BY event_time, city
     """
 
@@ -531,13 +534,46 @@ def classification_metrics(
     actual,
     predicted,
     labels: list[str],
-) -> dict[str, float]:
-    """Calculate holdout metrics for the risk-level classifier."""
+) -> dict[str, Any]:
+    """Calculate holdout metrics including per-class recall and confusion matrix."""
+
+    report = classification_report(
+        actual,
+        predicted,
+        labels=labels,
+        output_dict=True,
+        zero_division=0,
+    )
+    per_class = {
+        lbl: {
+            "precision": float(report[lbl]["precision"]),
+            "recall": float(report[lbl]["recall"]),
+            "f1": float(report[lbl]["f1-score"]),
+            "support": int(report[lbl]["support"]),
+        }
+        for lbl in labels
+        if lbl in report
+    }
+    high_risk = {"Danger", "Severe Danger"}
+    act_high = np.isin(actual, list(high_risk))
+    pred_high = np.isin(predicted, list(high_risk))
+    tp_high = int(np.sum(act_high & pred_high))
+    high_risk_recall = float(tp_high / np.sum(act_high)) if np.sum(act_high) > 0 else 0.0
+    high_risk_precision = float(tp_high / np.sum(pred_high)) if np.sum(pred_high) > 0 else 0.0
 
     return {
         "accuracy": float(accuracy_score(actual, predicted)),
         "balanced_accuracy": float(
             balanced_accuracy_score(actual, predicted)
+        ),
+        "macro_recall": float(
+            recall_score(
+                actual,
+                predicted,
+                labels=labels,
+                average="macro",
+                zero_division=0,
+            )
         ),
         "macro_f1": float(
             f1_score(
@@ -557,14 +593,23 @@ def classification_metrics(
                 zero_division=0,
             )
         ),
+        "high_risk_recall": high_risk_recall,
+        "high_risk_precision": high_risk_precision,
+        "per_class": per_class,
+        "confusion_matrix": confusion_matrix(
+            actual,
+            predicted,
+            labels=labels,
+        ).tolist(),
     }
 
 
 def _balanced_sample_weight(
     encoded_labels: np.ndarray,
     n_classes: int,
+    minority_boost: float = 1.0,
 ) -> np.ndarray:
-    """Give each risk-level class an equal total weight."""
+    """Give each risk-level class an equal total weight, optionally boosting rare classes."""
 
     counts = np.bincount(
         encoded_labels,
@@ -573,14 +618,25 @@ def _balanced_sample_weight(
     counts[counts == 0] = 1.0
 
     class_weights = len(encoded_labels) / (n_classes * counts)
+    if minority_boost > 1.0:
+        majority_idx = int(np.argmax(counts))
+        for idx in range(n_classes):
+            if idx != majority_idx:
+                class_weights[idx] *= minority_boost
     return class_weights[encoded_labels]
 
 
-def _candidate_parameter_sets() -> list[dict[str, Any]]:
+def _candidate_parameter_sets(objectives: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     """Return the hyperparameter combinations evaluated on validation."""
 
+    if not objectives:
+        return [
+            {**COMMON_XGB_PARAMS, **override}
+            for override in TUNING_OVERRIDES
+        ]
     return [
-        {**COMMON_XGB_PARAMS, **override}
+        {**COMMON_XGB_PARAMS, **override, "objective": obj}
+        for obj in objectives
         for override in TUNING_OVERRIDES
     ]
 
@@ -593,15 +649,17 @@ def _select_regressor(
     y_validation: pd.Series,
     clip_min: float,
     clip_max: float | None,
+    objectives: tuple[str, ...] = ("reg:squarederror",),
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Pick the regression configuration with the lowest validation MAE."""
 
     best_metrics: dict[str, float] | None = None
     best_params: dict[str, Any] | None = None
 
-    for position, params in enumerate(_candidate_parameter_sets(), start=1):
+    candidates = _candidate_parameter_sets(objectives)
+    for position, params in enumerate(candidates, start=1):
         pipeline = make_model_pipeline(
-            XGBRegressor(objective="reg:squarederror", **params)
+            XGBRegressor(**params)
         )
         pipeline.fit(X_train, y_train)
 
@@ -616,7 +674,7 @@ def _select_regressor(
             "%s config %s/%s validation metrics: %s",
             name,
             position,
-            len(TUNING_OVERRIDES),
+            len(candidates),
             metrics,
         )
 
@@ -636,14 +694,23 @@ def _select_classifier(
     X_validation: pd.DataFrame,
     y_validation: np.ndarray,
     label_encoder: LabelEncoder,
-) -> tuple[dict[str, float], dict[str, Any]]:
-    """Pick the classifier configuration with the best validation macro-F1."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Pick the classifier config + minority boost maximizing recall & F1."""
 
     n_classes = len(label_encoder.classes_)
-    best_metrics: dict[str, float] | None = None
+    best_metrics: dict[str, Any] | None = None
     best_params: dict[str, Any] | None = None
+    best_score = -1.0
 
-    for position, params in enumerate(_candidate_parameter_sets(), start=1):
+    candidates = [
+        {**params, "max_delta_step": 1.0, "_minority_boost": boost}
+        for boost in (1.0, 2.5, 5.0)
+        for params in _candidate_parameter_sets()
+    ]
+
+    for position, raw_params in enumerate(candidates, start=1):
+        params = dict(raw_params)
+        boost = float(params.pop("_minority_boost"))
         model = (
             XGBClassifier(
                 objective="binary:logistic",
@@ -659,7 +726,7 @@ def _select_classifier(
         )
 
         pipeline = make_model_pipeline(model)
-        weights = _balanced_sample_weight(y_train, n_classes)
+        weights = _balanced_sample_weight(y_train, n_classes, minority_boost=boost)
         pipeline.fit(
             X_train,
             y_train,
@@ -675,20 +742,27 @@ def _select_classifier(
             predicted_levels,
             list(RISK_LEVELS),
         )
-
-        logger.info(
-            "risk_level config %s/%s validation metrics: %s",
-            position,
-            len(TUNING_OVERRIDES),
-            metrics,
+        # Prioritize minority-class & high-risk recall while preserving F1
+        selection_score = (
+            0.50 * metrics["macro_recall"]
+            + 0.30 * metrics["high_risk_recall"]
+            + 0.20 * metrics["macro_f1"]
         )
 
-        if (
-            best_metrics is None
-            or metrics["macro_f1"] > best_metrics["macro_f1"]
-        ):
+        logger.info(
+            "risk_level config %s/%s (boost=%.1f) val: recall=%.3f high_recall=%.3f f1=%.3f",
+            position,
+            len(candidates),
+            boost,
+            metrics["macro_recall"],
+            metrics["high_risk_recall"],
+            metrics["macro_f1"],
+        )
+
+        if best_metrics is None or selection_score > best_score:
+            best_score = selection_score
             best_metrics = metrics
-            best_params = params
+            best_params = raw_params
 
     if best_metrics is None or best_params is None:
         raise RuntimeError("No risk-level configuration could be evaluated.")
@@ -780,7 +854,7 @@ def main() -> None:
     X_train_pool = train_pool[list(FEATURE_COLUMNS)]
     X_test = test[list(FEATURE_COLUMNS)]
 
-    # Model 1: forecast rainfall in the next hour.
+    # Model 1: forecast rainfall in the next hour (evaluate L1 and L2 loss).
     rainfall_validation_metrics, rainfall_params = _select_regressor(
         "rainfall",
         X_train,
@@ -789,10 +863,11 @@ def main() -> None:
         validation[TARGET_RAINFALL],
         clip_min=0.0,
         clip_max=None,
+        objectives=("reg:absoluteerror", "reg:squarederror"),
     )
 
     rainfall_model = make_model_pipeline(
-        XGBRegressor(objective="reg:squarederror", **rainfall_params)
+        XGBRegressor(**rainfall_params)
     )
     rainfall_model.fit(X_train_pool, train_pool[TARGET_RAINFALL])
 
@@ -842,7 +917,7 @@ def main() -> None:
     )
 
     risk_score_model = make_model_pipeline(
-        XGBRegressor(objective="reg:squarederror", **risk_score_params)
+        XGBRegressor(**risk_score_params)
     )
     risk_score_model.fit(X_train_pool, train_pool[TARGET_RISK_SCORE])
 
@@ -910,13 +985,16 @@ def main() -> None:
         label_encoder,
     )
 
+    risk_level_fit_params = dict(risk_level_params)
+    risk_level_boost = float(risk_level_fit_params.pop("_minority_boost", 1.0))
+
     risk_level_model = make_model_pipeline(
         XGBClassifier(
             objective="binary:logistic"
             if n_classes == 2
             else "multi:softprob",
             eval_metric="logloss" if n_classes == 2 else "mlogloss",
-            **risk_level_params,
+            **risk_level_fit_params,
         )
     )
 
@@ -926,6 +1004,7 @@ def main() -> None:
         model__sample_weight=_balanced_sample_weight(
             y_train_pool_codes,
             n_classes,
+            minority_boost=risk_level_boost,
         ),
     )
 
