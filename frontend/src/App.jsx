@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import AlertBanner from "./components/AlertBanner.jsx";
 import ChatbotPanel from "./components/ChatbotPanel.jsx";
 import AnalysisPanel from "./components/AnalysisPanel.jsx";
+import { WarnMePanel } from "./components/WarnMePanel.jsx";
 import "./App.css";
 
 const labels = {
@@ -14,6 +15,7 @@ const labels = {
     navTrends: "الاتجاهات والإنذار المبكر",
     navCities: "المناطق ومحاكاة العواصف",
     navEnvironment: "التضاريس والطقس",
+    navWarnMe: "تحذيري (Warn Me)",
     assistant: "مساعد السيول",
     systemReady: "النظام يعمل · 15 منطقة",
     titleByScreen: {
@@ -39,6 +41,7 @@ const labels = {
     navTrends: "Trends & Lead Time",
     navCities: "Regions & Storm Replay",
     navEnvironment: "Terrain & Weather",
+    navWarnMe: "Warn Me",
     assistant: "Flood Assistant",
     systemReady: "System online · 15 regions",
     titleByScreen: {
@@ -46,6 +49,7 @@ const labels = {
       trends: "Storm Trends & Early Warning",
       cities: "Regional Comparison & Storm Replay",
       environment: "Terrain, Weather & Risk Drivers",
+      warnme: "Personal Alerts (Warn Me)",
       assistant: "Flood Assistant",
     },
     chooseCity: "City",
@@ -148,6 +152,14 @@ function NavIcon({ name }) {
       </svg>
     );
   }
+  if (name === "warnme") {
+    return (
+      <svg {...common}>
+        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+        <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+      </svg>
+    );
+  }
   return (
     <svg {...common}>
       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -183,6 +195,7 @@ export default function App() {
     { id: "trends", label: text.navTrends },
     { id: "cities", label: text.navCities },
     { id: "environment", label: text.navEnvironment },
+    { id: "warnme", label: text.navWarnMe },
   ];
 
   return (
@@ -295,7 +308,11 @@ export default function App() {
           </div>
         </header>
 
-        {!isAssistant ? (
+        {screen === "warnme" ? (
+          <main className="dashboard-view">
+            <WarnMePanel city={city} language={language} />
+          </main>
+        ) : !isAssistant ? (
           <main className="dashboard-view">
             <AnalysisPanel
               activeSection={screen}

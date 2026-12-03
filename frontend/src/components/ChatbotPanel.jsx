@@ -392,6 +392,33 @@ export default function ChatbotPanel({ lang }) {
         )}
       </div>
 
+      <div className="chat-chips">
+        {(lang === "ar"
+          ? [
+              "إيه الوضع في الغردقة دلوقتي؟",
+              "أعلى المدن خطورة حاليًا",
+              "توقعات شرم الشيخ",
+              "إرشادات السلامة من السيول",
+            ]
+          : [
+              "What is the status in Hurghada?",
+              "Highest risk cities right now",
+              "Sharm El-Sheikh forecast",
+              "Flash flood safety guidelines",
+            ]
+        ).map((prompt) => (
+          <button
+            key={prompt}
+            type="button"
+            className="chat-chip"
+            onClick={() => setQuestion(prompt)}
+            disabled={loading}
+          >
+            {prompt}
+          </button>
+        ))}
+      </div>
+
       <form className="chat-form" onSubmit={handleSubmit}>
         <input
           value={question}
