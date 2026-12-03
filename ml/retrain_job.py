@@ -1,4 +1,16 @@
-"""Validate and promote trained ML candidate models."""
+
+"""Validate and promote trained ML candidate models.
+
+Promotion is intentionally conservative:
+
+* the artifact contract (features, horizon, metrics) must be valid;
+* the artifact split metadata must show that training labels never overlap
+  the holdout test period (leakage gate);
+* the candidate must beat its own naive baseline (persistence for rainfall,
+  training-mean for risk score, majority class for risk level);
+* the candidate must improve on (or maintain) the incumbent's metric;
+* a candidate trained on an older cutoff than the incumbent is rejected.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import joblib
+import pandas as pd
 
 from feature_columns import FEATURE_COLUMNS, FORECAST_HORIZON_HOURS
 
@@ -43,6 +56,7 @@ MIN_RISK_LEVEL_MACRO_F1 = 0.60
 
 def _finite_metric(metrics: dict[str, Any], name: str) -> float | None:
     """Return a finite numeric metric, or None when it is invalid."""
+
     value = metrics.get(name)
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -52,8 +66,35 @@ def _finite_metric(metrics: dict[str, Any], name: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _leakage_audit(artifact: dict[str, Any]) -> tuple[bool, str]:
+    """Check that training labels never reach the holdout test period."""
+
+    split = artifact.get("split")
+
+    if not isinstance(split, dict):
+        # Artifacts created before split metadata was introduced are still
+        # loadable, but the leakage guarantee cannot be verified for them.
+        return True, "Legacy artifact without split metadata."
+
+    try:
+        train_label_max = pd.Timestamp(split["train_label_max"])
+        validation_label_max = pd.Timestamp(split["validation_label_max"])
+        test_start = pd.Timestamp(split["test_start"])
+    except (KeyError, TypeError, ValueError):
+        return False, "Malformed split metadata."
+
+    if train_label_max >= test_start:
+        return False, "Training labels overlap the test period."
+
+    if validation_label_max >= test_start:
+        return False, "Validation labels overlap the test period."
+
+    return True, "Split metadata is leakage-safe."
+
+
 def _load_valid_artifact(path: Path) -> dict[str, Any] | None:
     """Load a model artifact and validate its required metadata."""
+
     if not path.is_file():
         logger.warning("Artifact not found: %s", path.name)
         return None
@@ -68,8 +109,10 @@ def _load_valid_artifact(path: Path) -> dict[str, Any] | None:
         logger.error("Invalid artifact format: %s", path.name)
         return None
 
-    if artifact.get("model") is None:
-        logger.error("Artifact has no model: %s", path.name)
+    model = artifact.get("model")
+
+    if model is None or not hasattr(model, "predict"):
+        logger.error("Artifact has no usable model: %s", path.name)
         return None
 
     actual_features = artifact.get("feature_columns")
@@ -87,7 +130,53 @@ def _load_valid_artifact(path: Path) -> dict[str, Any] | None:
         logger.error("Missing metrics: %s", path.name)
         return None
 
+    leakage_safe, leakage_reason = _leakage_audit(artifact)
+
+    if not leakage_safe:
+        logger.error(
+            "Leakage check failed for %s: %s",
+            path.name,
+            leakage_reason,
+        )
+        return None
+
     return artifact
+
+
+def _candidate_is_not_older(
+    candidate: dict[str, Any],
+    incumbent: dict[str, Any] | None,
+) -> tuple[bool, str]:
+    """Reject a candidate evaluated on a window older than the incumbent's."""
+
+    if incumbent is None:
+        return True, ""
+
+    # Compare evaluation windows (test_start) so the check is meaningful
+    # across artifact versions; fall back to the fit cutoff for old files.
+    new_cutoff = candidate.get("test_start") or candidate.get(
+        "training_cutoff"
+    )
+    old_cutoff = incumbent.get("test_start") or incumbent.get(
+        "training_cutoff"
+    )
+
+    if not new_cutoff or not old_cutoff:
+        return True, ""
+
+    try:
+        new_timestamp = pd.Timestamp(new_cutoff)
+        old_timestamp = pd.Timestamp(old_cutoff)
+    except (TypeError, ValueError):
+        return True, ""
+
+    if new_timestamp < old_timestamp:
+        return False, (
+            f"Candidate evaluation window starts at {new_timestamp}, "
+            f"before the incumbent window at {old_timestamp}."
+        )
+
+    return True, ""
 
 
 def _passes_quality_gate(
@@ -96,6 +185,7 @@ def _passes_quality_gate(
     incumbent: dict[str, Any] | None,
 ) -> tuple[bool, str]:
     """Apply model-specific quality checks before promotion."""
+
     metrics = candidate["metrics"]
 
     if name == "rainfall":
@@ -130,6 +220,20 @@ def _passes_quality_gate(
         if mae < 0 or rmse < 0:
             return False, "Risk-score errors cannot be negative."
 
+        baseline_mae = _finite_metric(metrics, "mean_baseline_mae")
+
+        if baseline_mae is None:
+            logger.warning(
+                "Risk-score candidate has no mean-baseline metric; "
+                "skipping the baseline comparison."
+            )
+        elif mae >= baseline_mae:
+            return (
+                False,
+                f"Candidate MAE ({mae:.6f}) does not beat "
+                f"the mean baseline ({baseline_mae:.6f}).",
+            )
+
         if incumbent is not None:
             old_mae = _finite_metric(incumbent["metrics"], "mae")
 
@@ -149,6 +253,17 @@ def _passes_quality_gate(
                 f"the minimum {MIN_RISK_LEVEL_MACRO_F1:.2f}.",
             )
 
+        baseline_f1 = _finite_metric(
+            metrics, "majority_baseline_macro_f1"
+        )
+
+        if baseline_f1 is not None and macro_f1 <= baseline_f1:
+            return (
+                False,
+                f"Macro-F1 {macro_f1:.4f} does not beat the majority "
+                f"baseline ({baseline_f1:.4f}).",
+            )
+
         if incumbent is not None:
             old_f1 = _finite_metric(incumbent["metrics"], "macro_f1")
 
@@ -158,14 +273,31 @@ def _passes_quality_gate(
     return True, "Quality checks passed."
 
 
-def _promote(candidate_path: Path, production_path: Path) -> None:
-    """Atomically replace the production artifact with the validated candidate."""
+def _promote(
+    candidate_path: Path,
+    production_path: Path,
+    expected_version: str,
+) -> None:
+    """Atomically replace production with a verified copy of the candidate."""
+
     temporary_path = production_path.with_name(
         production_path.name + ".tmp"
     )
 
     try:
         shutil.copy2(candidate_path, temporary_path)
+
+        # Verify the copy before it replaces a known-good production file.
+        verified = joblib.load(temporary_path)
+
+        if (
+            not isinstance(verified, dict)
+            or verified.get("model_version") != expected_version
+        ):
+            raise RuntimeError(
+                f"Promotion verification failed for {production_path.name}."
+            )
+
         os.replace(temporary_path, production_path)
     finally:
         if temporary_path.exists():
@@ -202,6 +334,16 @@ def main() -> None:
                 rejected.append(name)
                 continue
 
+        not_older, age_reason = _candidate_is_not_older(
+            candidate,
+            incumbent,
+        )
+
+        if not not_older:
+            logger.warning("REJECTED %s candidate: %s", name, age_reason)
+            rejected.append(name)
+            continue
+
         passed, reason = _passes_quality_gate(
             name,
             candidate,
@@ -218,17 +360,22 @@ def main() -> None:
             continue
 
         try:
-            _promote(candidate_path, production_path)
+            _promote(
+                candidate_path,
+                production_path,
+                candidate.get("model_version", "unknown"),
+            )
         except Exception:
             logger.exception("Promotion failed for %s.", name)
             rejected.append(name)
             continue
 
         logger.info(
-            "PROMOTED %s model: version=%s, path=%s",
+            "PROMOTED %s model: version=%s, path=%s, metrics=%s",
             name,
             candidate.get("model_version", "unknown"),
             production_path,
+            candidate["metrics"],
         )
         promoted.append(name)
 

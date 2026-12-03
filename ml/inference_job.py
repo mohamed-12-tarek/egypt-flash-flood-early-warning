@@ -1,4 +1,11 @@
-"""Generate next-hour flood predictions and save them to Gold."""
+
+"""Generate next-hour flood predictions and save them to Gold.
+
+Only live feature rows with ``event_time <= now`` are used, so inference can
+never read a future observation. Production artifacts are validated against
+the shared feature contract, the forecast horizon, and the training split
+metadata (leakage audit) before any prediction is generated.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +25,8 @@ if str(PROJECT_ROOT) not in sys.path:
 import joblib
 import numpy as np
 import pandas as pd
+import sklearn
+import xgboost
 from sqlalchemy import text
 
 from feature_columns import (
@@ -25,6 +34,9 @@ from feature_columns import (
     FORECAST_HORIZON_HOURS,
     NUMERIC_FEATURE_COLUMNS,
     RISK_LEVELS,
+    RISK_SCORE_MAX,
+    RISK_SCORE_MIN,
+    assert_no_label_leakage,
 )
 from warehouse.db_connection import get_engine
 
@@ -93,12 +105,65 @@ WHERE NOT EXISTS (
 """)
 
 
+def _leakage_audit(name: str, artifact: dict[str, Any]) -> None:
+    """Refuse artifacts whose training labels overlap their test period."""
+
+    split = artifact.get("split")
+
+    if not isinstance(split, dict):
+        logger.warning(
+            "%s model has no split metadata; leakage cannot be re-verified.",
+            name,
+        )
+        return
+
+    try:
+        train_label_max = pd.Timestamp(split["train_label_max"])
+        validation_label_max = pd.Timestamp(split["validation_label_max"])
+        test_start = pd.Timestamp(split["test_start"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Malformed split metadata in the {name} model artifact."
+        ) from exc
+
+    if train_label_max >= test_start or validation_label_max >= test_start:
+        raise ValueError(
+            f"The {name} model was trained with labels that overlap its "
+            "test period (data leakage). Retrain and promote a clean model."
+        )
+
+
+def _warn_on_version_mismatch(name: str, artifact: dict[str, Any]) -> None:
+    """Warn when a model was serialised with different library versions."""
+
+    expected = artifact.get("library_versions")
+
+    if not isinstance(expected, dict):
+        return
+
+    current = {
+        "scikit_learn": sklearn.__version__,
+        "xgboost": xgboost.__version__,
+    }
+
+    for library, trained_version in expected.items():
+        if library in current and current[library] != trained_version:
+            logger.warning(
+                "%s model was trained with %s=%s but %s is installed.",
+                name,
+                library,
+                trained_version,
+                current[library],
+            )
+
+
 def load_production_model(
     name: str,
     *,
     required: bool = True,
 ) -> dict[str, Any] | None:
     """Load a promoted model and validate its feature contract."""
+
     path = MODEL_DIR / f"{name}_production.joblib"
 
     if not path.is_file():
@@ -118,7 +183,9 @@ def load_production_model(
     if not isinstance(artifact, dict):
         raise ValueError(f"Invalid model artifact: {path.name}")
 
-    if artifact.get("model") is None:
+    model = artifact.get("model")
+
+    if model is None or not hasattr(model, "predict"):
         raise ValueError(f"Model object is missing from {path.name}")
 
     if artifact.get("feature_columns") != list(FEATURE_COLUMNS):
@@ -140,12 +207,18 @@ def load_production_model(
             f"Model version is missing from {path.name}"
         )
 
+    if not isinstance(artifact.get("metrics"), dict):
+        raise ValueError(f"Metrics are missing from {path.name}")
+
     if name == "risk_level":
         encoder = artifact.get("label_encoder")
         if encoder is None or not hasattr(encoder, "inverse_transform"):
             raise ValueError(
                 "Risk-level model is missing its label encoder."
             )
+
+    _leakage_audit(name, artifact)
+    _warn_on_version_mismatch(name, artifact)
 
     logger.info(
         "Loaded %s production model: version=%s",
@@ -157,6 +230,7 @@ def load_production_model(
 
 def load_latest_live_features(engine) -> pd.DataFrame:
     """Read the latest live feature row for each city."""
+
     with engine.connect() as connection:
         frame = pd.read_sql_query(
             text(LATEST_LIVE_SQL),
@@ -248,9 +322,20 @@ def load_latest_live_features(engine) -> pd.DataFrame:
     return frame.reset_index(drop=True)
 
 
-def _check_predictions(values: np.ndarray, name: str) -> np.ndarray:
+def _check_predictions(
+    values: np.ndarray,
+    name: str,
+    expected_rows: int,
+) -> np.ndarray:
     """Ensure predictions contain one finite value per input row."""
+
     values = np.asarray(values).reshape(-1)
+
+    if values.shape[0] != expected_rows:
+        raise ValueError(
+            f"{name} model returned {values.shape[0]} predictions for "
+            f"{expected_rows} input rows."
+        )
 
     if not np.isfinite(values).all():
         raise ValueError(
@@ -283,6 +368,36 @@ def build_pipeline_version(
     return f"mix-{digest}"
 
 
+def _build_model_input(frame: pd.DataFrame) -> pd.DataFrame:
+    """Select the trained feature columns in their exact fitted order."""
+
+    missing = sorted(set(FEATURE_COLUMNS) - set(frame.columns))
+
+    if missing:
+        raise ValueError(
+            "Live feature row is missing model columns: "
+            + ", ".join(missing)
+        )
+
+    model_input = frame.loc[:, list(FEATURE_COLUMNS)].copy()
+
+    # The fitted pipeline imputes NaN, but it (and XGBoost) rejects infinity.
+    for column in NUMERIC_FEATURE_COLUMNS:
+        model_input[column] = pd.to_numeric(
+            model_input[column],
+            errors="coerce",
+        )
+
+    model_input = model_input.replace([np.inf, -np.inf], np.nan)
+
+    if list(model_input.columns) != list(FEATURE_COLUMNS):
+        raise ValueError(
+            "Model input columns are not in the trained feature order."
+        )
+
+    return model_input
+
+
 def create_predictions(
     frame: pd.DataFrame,
     risk_score_artifact: dict[str, Any],
@@ -290,24 +405,38 @@ def create_predictions(
     rainfall_artifact: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
     """Run all predictions and create validated SQL insert records."""
-    model_input = frame.loc[:, list(FEATURE_COLUMNS)].copy()
+
+    assert_no_label_leakage()
+
+    frame = frame.reset_index(drop=True)
+    model_input = _build_model_input(frame)
+    expected_rows = len(frame)
 
     risk_score_values = _check_predictions(
         risk_score_artifact["model"].predict(model_input),
         "Risk-score",
+        expected_rows,
     )
 
     risk_score_values = np.rint(
-        np.clip(risk_score_values, 0, 100)
+        np.clip(risk_score_values, RISK_SCORE_MIN, RISK_SCORE_MAX)
     ).astype(int)
 
     level_codes = _check_predictions(
         risk_level_artifact["model"].predict(model_input),
         "Risk-level",
+        expected_rows,
     )
     level_codes = np.rint(level_codes).astype(int)
 
     encoder = risk_level_artifact["label_encoder"]
+    valid_codes = np.arange(len(encoder.classes_))
+
+    if not np.isin(level_codes, valid_codes).all():
+        raise ValueError(
+            "Risk-level model produced class ids outside the encoded range."
+        )
+
     predicted_levels = encoder.inverse_transform(level_codes)
 
     valid_levels = np.isin(
@@ -326,6 +455,7 @@ def create_predictions(
         rainfall_values = _check_predictions(
             rainfall_artifact["model"].predict(model_input),
             "Rainfall",
+            expected_rows,
         )
         rainfall_method = rainfall_artifact["model_version"]
     else:
@@ -335,6 +465,7 @@ def create_predictions(
         rainfall_values = _check_predictions(
             frame["precipitation"].to_numpy(dtype=float),
             "Rainfall persistence baseline",
+            expected_rows,
         )
         rainfall_method = "persistence-baseline-v1"
 
@@ -348,14 +479,15 @@ def create_predictions(
 
     records: list[dict[str, Any]] = []
 
-    for index, row in frame.iterrows():
+    for position in range(expected_rows):
+        row = frame.iloc[position]
         records.append(
             {
                 "city": str(row["city"]),
                 "predicted_for": row["predicted_for"].to_pydatetime(),
-                "predicted_rainfall": float(rainfall_values[index]),
-                "predicted_risk_score": int(risk_score_values[index]),
-                "predicted_risk_level": str(predicted_levels[index]),
+                "predicted_rainfall": float(rainfall_values[position]),
+                "predicted_risk_score": int(risk_score_values[position]),
+                "predicted_risk_level": str(predicted_levels[position]),
                 "model_version": pipeline_version,
             }
         )
@@ -367,6 +499,10 @@ def create_predictions(
         risk_score_artifact["model_version"],
         risk_level_artifact["model_version"],
         pipeline_version,
+    )
+    logger.info(
+        "Predicted risk-level distribution: %s",
+        pd.Series(predicted_levels).value_counts().to_dict(),
     )
 
     return records
