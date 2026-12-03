@@ -44,7 +44,15 @@ def ml_inference():
             f"{PYTHON} inference_job.py"
         )
 
-    run_inference()
+    @task.bash(execution_timeout=timedelta(minutes=5))
+    def notify_warn_me() -> str:
+        return (
+            "set -euo pipefail; "
+            f"cd {ML_DIR}/.. && "
+            f"{PYTHON} -c 'from notifications.warn_me_service import dispatch_danger_alerts; print(dispatch_danger_alerts())'"
+        )
+
+    run_inference() >> notify_warn_me()
 
 
 @dag(
