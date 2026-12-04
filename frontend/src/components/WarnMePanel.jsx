@@ -70,6 +70,7 @@ export function WarnMePanel({ city: defaultCity, language }) {
     }
     setTgConnecting(true);
     setStatus({ type: "", message: "" });
+    const popup = window.open("about:blank", "_blank");
     try {
       const res = await fetch("/analysis/warn-me/telegram-link", {
         method: "POST",
@@ -77,13 +78,18 @@ export function WarnMePanel({ city: defaultCity, language }) {
         body: JSON.stringify({ name: name.trim(), city, email: email.trim() || null, language }),
       });
       if (res.status === 503) {
+        if (popup) popup.close();
         setStatus({ type: "error", message: t.tgNotConfigured });
         setTgConnecting(false);
         return;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const { token, url } = await res.json();
-      window.open(url, "_blank", "noopener,noreferrer");
+      if (popup) {
+        popup.location.href = url;
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
       setStatus({ type: "success", message: t.tgWaiting });
 
       for (let i = 0; i < 20; i += 1) {
