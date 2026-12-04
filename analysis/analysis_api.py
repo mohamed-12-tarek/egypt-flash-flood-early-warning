@@ -78,7 +78,7 @@ import time as _time
 from fastapi import Response as _FastAPIResponse
 
 _RESPONSE_CACHE: dict[str, tuple[float, bytes, int]] = {}
-_CACHE_TTL_SECONDS = 180.0
+_CACHE_TTL_SECONDS = 600.0
 
 
 @app.middleware("http")
