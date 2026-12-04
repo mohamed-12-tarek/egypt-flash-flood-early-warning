@@ -180,7 +180,7 @@ def build_llm():
         raise RuntimeError("GROQ_API_KEY is not set (see .env.example).")
     from langchain_groq import ChatGroq
 
-    return ChatGroq(model=groq_model_name(), temperature=0, max_retries=2, timeout=30)
+    return ChatGroq(model=groq_model_name(), temperature=0, max_retries=1, timeout=15)
 
 
 def _text(content) -> str:
