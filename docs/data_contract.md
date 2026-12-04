@@ -150,7 +150,7 @@ CREATE TABLE gold.fact_hourly_risk (
 
 CREATE INDEX IX_gold_risk_time ON gold.fact_hourly_risk (event_time DESC);
 ```
-**مالك:** يوسف (يكتب فيه عبر `silver_to_gold_load.py`) — عمرو وعبد الرحمن ومحمد طارق (بيقرأوا منه بس).
+**مالك:** يوسف (يكتب فيه عبر `silver_to_gold_load.py`) — عمرو ومحمد طارق (بيقرأوا منه بس).
 
 ### `gold.predictions`
 
@@ -168,7 +168,7 @@ CREATE TABLE gold.predictions (
     CONSTRAINT UQ_pred_city_time UNIQUE (city, predicted_for, model_version)
 );
 ```
-**مالك:** عبد الرحمن (يكتب فيه عبر `inference_job.py`) — عمرو ومحمد طارق ويوسف (بيقرأوا منه بس).
+**مالك:** محمد طارق (يكتب فيه عبر `inference_job.py`) — عمرو ويوسف (بيقرأوا منه بس).
 
 ---
 

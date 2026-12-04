@@ -186,7 +186,7 @@ flowchart LR
 ## 8) دورة الموديل
 
 - **Inference** (كل ساعة): يقرأ صف واحد جاهز من `gold.fact_hourly_risk` (فيه كل الـ features already computed) → `predict()` → يكتب في `gold.predictions`.
-- **Retraining** (أسبوعيًا): يتدرب على كل تاريخ `silver.fact_weather_features` → يقارن بالموديل الحالي (Champion vs Challenger) → يحتفظ بالأفضل فقط.
+- **Retraining** (كل 14 يوم): يتدرب على كل تاريخ `silver.fact_weather_features` → يقارن بالموديل الحالي (Champion vs Challenger) → يحتفظ بالأفضل فقط.
 
 ---
 
@@ -196,11 +196,10 @@ flowchart LR
 
 | الشخص | المسؤولية |
 |---|---|
-| محمد طارق | Ingestion (Static + Historical + Live) + LangChain + Orchestration |
+| محمد طارق | Ingestion (Static + Historical + Live) + Orchestration + Machine Learning + GenAI (LangChain) + Observability |
 | منه وخيري | Data Warehouse (Schema + Data Contract) |
 | يوسف | Spark Jobs + React Frontend |
 | عمرو | Analysis + APIs |
-| عبد الرحمن | Machine Learning |
 
 ---
 
